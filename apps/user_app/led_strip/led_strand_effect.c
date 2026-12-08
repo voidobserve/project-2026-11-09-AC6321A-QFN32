@@ -22,6 +22,8 @@ extern void printf_buf(u8 *buf, u32 len);
 static void static_mode(void);
 static void ls_scene_effect(void);
 void fc_set_style_custom(void);
+static void fc_set_default_effect_level(void);
+static void fc_effect_index_validate(void);
 static void strand_rainbow(void);
 void jump_mutil_c(void) ;
 void strand_breath(void) ;
@@ -109,8 +111,8 @@ void fc_data_init(void)
     fc_effect.music.m = 8;
     fc_effect.music.s = 100;   //灵敏度
 
-    // fc_effect.color_i = 6; /* 旧动态循环：0~5效果，6~7音乐 */
-    fc_effect.color_i = 0; 
+    /* 首次上电的默认档位与"恢复默认"保持同一档：第 0 个声控模式 */
+    fc_set_default_effect_level();
     fc_effect.huancai_color_i = 0;
     fc_effect.rgbw_i = 0;
 
@@ -166,6 +168,10 @@ void pc_serial_debug_poweron(void *priv)
 //上电初始化
 void full_color_init(void)
 {
+
+    /* VM 里的档位是上一次运行存下的，旧固件可能写入越界值（例如 19），
+     * 越界后 set_fc_effect() 找不到对应动画会静默不挂载，上电先收口。 */
+    fc_effect_index_validate();
 
     WS2812FX_init(fc_effect.led_num, fc_effect.sequence);
     WS2812FX_setBrightness(fc_effect.b);
@@ -1887,6 +1893,23 @@ static const mode_ptr sound_animations[] = {
 /* 旧声控（music_* 12 种）保留代码但不再进循环 */
 #define OLD_MUSIC_MODE_ENABLE   0
 
+/* 上电与"恢复默认"共用同一档：第 0 个声控模式（紫色光柱 + 送料光点）。
+ * 这里用 SOUND_MODE_FIRST 而不是字面量，声控动画增删时自动跟随。 */
+static void fc_set_default_effect_level(void)
+{
+    fc_effect.color_i = SOUND_MODE_FIRST;
+}
+
+/* 档位越界收口：正常路径不会发生，只可能来自 VM 残留（旧固件/异常掉电）
+ * 或异常写入。越界时 set_fc_effect() 找不到对应动画会静默不挂载，
+ * 表现为"按了没反应"，因此统一收到默认档位。 */
+static void fc_effect_index_validate(void)
+{
+    if (fc_effect.color_i > SOUND_MODE_LAST) {
+        fc_effect.color_i = SOUND_MODE_FIRST;
+    }
+}
+
 /* 把声控动画挂到段 1（不清缓冲，切入即出图） */
 static void sound_animation_apply(mode_ptr animation)
 {
@@ -2178,8 +2201,11 @@ void aws_pixels_dynamic_mode_change(u8 dir)
 
     if (CHANGE_DIR_FORWARD == dir) {
         // 下一个模式
-        if (fc_effect.color_i < (SOUND_MODE_LAST + 1U)) {
+        if (fc_effect.color_i < SOUND_MODE_LAST) {
             fc_effect.color_i++;
+        } else {
+            /* 越过最后一个声控档回绕到 0，不能停在越界值上 */
+            fc_effect.color_i = 0;
         }
     } else if (CHANGE_DIR_BACKWARD == dir) {
         // 上一个模式
@@ -2228,22 +2254,19 @@ static void legacy_ws_mode_apply(void)
     
 #endif
 
-    // 检查幻彩灯的动画索引值是否在范围内，若不在，恢复到默认值0
-    if (fc_effect.color_i > SOUND_MODE_LAST) {
-        // 0~12 样机动画 + 13~18 声控模式，越界回到 0
-        fc_effect.color_i = 0;
-    }
+    // 检查幻彩灯的动画索引值是否在范围内
+    fc_effect_index_validate();
 #if SOUND_MODE_TEST_ENABLE
     if (fc_effect.color_i < SOUND_MODE_FIRST) {
         fc_effect.color_i = SOUND_MODE_FIRST;   /* 测试：只跑声控模式 */
     }
 #endif
 
-    if (fc_effect.color_i < 13) { 
+    if (fc_effect.color_i < PROTOTYPE_ANIMATION_COUNT) { 
         // 0 ~ 12，样机对应的幻彩灯动画
         fc_effect.Now_state = IS_light_scene;
     } else {
-        // 13 ~ 14，声控模式
+        // 13 ~ 18，声控模式
         fc_effect.Now_state = IS_light_music;
     }
 
@@ -2290,11 +2313,12 @@ void rf433_reset_mode(void)
     fc_effect.music.m = 8;
     fc_effect.music.s = 100;   //灵敏度
     fc_effect.b = USER_BRIGHTNESS_MAX;
-    fc_effect.color_i = 6;
+    fc_set_default_effect_level(); /* 默认档位：第 0 个声控模式 */
     fc_effect.ex_white_light_power = 0; /* 仅清理VM占位状态，不启用白灯功能 */
     fc_effect.ex_white_light_level = WHITE_LIGHT_MAX_LEVEL;
     WS2812FX_setBrightness(fc_effect.b);
-    set_fc_effect();
+    set_fc_effect();        /* 幻彩段：按默认档位挂上声控动画 */
+    aws_rgb_mode_update(0); /* 七彩段：按默认静态色重建并刷新，不重放开机跳变 */
 }
 
 //单键亮度调整
@@ -2594,6 +2618,12 @@ void aoweisi_effect_3(void)
 /*************************************************** 情景效果调度 *****************************************************/
 static void ls_scene_effect(void)
 {
+    /* 只有情景态才按 change_type 挂动画。声控态调速（0x08）会走到这里，
+     * 若不管状态就会拿上一次残留的 change_type 把声控动画顶掉。 */
+    if (fc_effect.Now_state != IS_light_scene) {
+        return;
+    }
+
     if ((fc_effect.dream_scene.change_type >= MODE_ORANGE_INWARD_FILL) &&
         (fc_effect.dream_scene.change_type <
          (change_type_e)(MODE_ORANGE_INWARD_FILL + PROTOTYPE_ANIMATION_COUNT))) {
@@ -2817,6 +2847,10 @@ u8 music_flag = 1;
 
 void set_fc_effect(void)
 {
+    /* 所有"挂动画"的路径都经过这里，先把越界档位收口，
+     * 否则下面找不到对应动画会静默不挂载 */
+    fc_effect_index_validate();
+
     if (fc_effect.on_off_flag == DEVICE_ON)
     {
         switch (fc_effect.Now_state)

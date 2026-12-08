@@ -341,7 +341,7 @@ void my_main(void)
 
     clk_set("sys", BT_NORMAL_HZ);
     
-    // extern void rf433_gpio_init(void);
+    extern void rf433_gpio_init(void);
     extern void user_timer_init(void);
     extern int ct_uart_init_a(u32 baud);
     extern void read_flash_device_status_init(void);
@@ -350,7 +350,7 @@ void my_main(void)
     led_gpio_init();        //RGB控制脚初始化
     led_pwm_init();         //PWM初始化
     user_timer_init();      //定时器2设置
-    // rf433_gpio_init();      //433接收IO初始化
+    rf433_gpio_init();      //433接收IO初始化
     led_state_init();       //幻彩 初始化LED接口
 
     full_color_init();
